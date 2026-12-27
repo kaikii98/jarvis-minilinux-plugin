@@ -165,6 +165,34 @@ jobs:
           chmod +x gradlew
           ./gradlew testDebugUnitTest assembleRelease --no-daemon
 
+      - name: Verify APK contains rootfs asset and arm64-v8a native libraries
+        run: |
+          set -euo pipefail
+          APK_PATH=$(find app/build/outputs/apk/release -name "*.apk" | head -n1)
+          test -n "$APK_PATH" && test -f "$APK_PATH"
+          echo "Inspecting APK contents: $APK_PATH"
+          APK_LIST=$(unzip -l "$APK_PATH")
+          echo "$APK_LIST"
+
+          ASSET_LINE=$(echo "$APK_LIST" | grep -E "[[:space:]]assets/alpine-minirootfs-aarch64\.tar\.gz$" || true)
+          if [ -z "$ASSET_LINE" ]; then
+            echo "ERROR: Missing assets/alpine-minirootfs-aarch64.tar.gz in APK"
+            exit 1
+          fi
+          ASSET_SIZE=$(echo "$ASSET_LINE" | awk '{print $1}')
+          if [ -z "$ASSET_SIZE" ] || [ "$ASSET_SIZE" -le 0 ]; then
+            echo "ERROR: assets/alpine-minirootfs-aarch64.tar.gz is empty (size=$ASSET_SIZE)"
+            exit 1
+          fi
+
+          for lib in lib/arm64-v8a/libproot.so lib/arm64-v8a/libtalloc.so lib/arm64-v8a/libproot-loader.so; do
+            if ! echo "$APK_LIST" | grep -qE "[[:space:]]${lib}$"; then
+              echo "ERROR: Missing $lib in APK"
+              exit 1
+            fi
+          done
+          echo "Verified all required assets and arm64-v8a native libraries in APK."
+
       - name: Package APK artifact and SHA256SUMS.txt
         run: |
           set -euo pipefail

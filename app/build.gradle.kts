@@ -72,6 +72,10 @@ android {
         }
     }
 
+    androidResources {
+        noCompress += listOf("gz", "tar", "tgz")
+    }
+
     testOptions {
         unitTests.isReturnDefaultValues = true
     }

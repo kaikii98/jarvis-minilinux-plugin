@@ -131,8 +131,9 @@ class ProotRunner(private val context: Context) {
                     onComplete(finalCode, lastError ?: "apk install failed with exit code $finalCode")
                 }
             } catch (e: Exception) {
-                onLog("stderr", "Bootstrap error: ${e.message}\n")
-                onComplete(-1, e.message ?: "Bootstrap failed")
+                val detail = "${e.javaClass.simpleName}: ${e.message ?: "Bootstrap failed"}"
+                onLog("stderr", "Bootstrap error ($detail)\n")
+                onComplete(-1, detail)
             }
         }
     }
@@ -342,7 +343,22 @@ class ProotRunner(private val context: Context) {
         val rootCanonical = rootfsDir.canonicalFile
         val pendingHardLinks = mutableListOf<Pair<File, String>>()
 
-        context.assets.open(ROOTFS_ASSET_NAME).use { raw ->
+        val assetStream = try {
+            context.assets.open(ROOTFS_ASSET_NAME)
+        } catch (e: Exception) {
+            val availableAssets = try {
+                context.assets.list("")?.joinToString(", ") ?: "<null>"
+            } catch (listEx: Exception) {
+                "<list failed: ${listEx.javaClass.simpleName}: ${listEx.message}>"
+            }
+            throw IllegalStateException(
+                "Failed to open asset '$ROOTFS_ASSET_NAME' (${e.javaClass.simpleName}: ${e.message}); " +
+                    "available root assets=[$availableAssets]",
+                e
+            )
+        }
+
+        assetStream.use { raw ->
             GzipCompressorInputStream(BufferedInputStream(raw, 65536)).use { gz ->
                 TarArchiveInputStream(gz).use { tar ->
                     var entry: TarArchiveEntry? = tar.nextEntry
