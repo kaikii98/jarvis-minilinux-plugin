@@ -79,7 +79,7 @@ class MainActivity : AppCompatActivity() {
     private fun runBootstrap() {
         if (busy) return
         setBusy(true)
-        appendLog("\n=== 初始化 Mini-Linux（TUNA 镜像 + Python/Node/Git）===\n")
+        appendLog("\n=== 初始化 Mini-Linux（HTTP 多源镜像 + Python/Node/Git）===\n")
         uiScope.launch {
             withContext(Dispatchers.IO) {
                 runner.bootstrapRuntime(

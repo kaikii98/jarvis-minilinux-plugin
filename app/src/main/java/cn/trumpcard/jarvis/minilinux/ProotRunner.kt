@@ -30,7 +30,7 @@ class ProotRunner(private val context: Context) {
     private val rootfsDir = File(context.filesDir, "rootfs")
     private val workspacesRoot = File(context.filesDir, "workspaces")
     private val prootTmpDir = File(context.cacheDir, "proot-tmp")
-    private val bootstrappedMarker = File(rootfsDir, ".jarvis_bootstrapped")
+    private val bootstrappedMarker = File(rootfsDir, ".jarvis_rootfs_ready")
 
     private val activeProcesses = ConcurrentHashMap<String, ProcessHandle>()
     private val bootstrapLock = Any()
@@ -48,9 +48,11 @@ class ProotRunner(private val context: Context) {
         return prootBinary().isFile && tallocLibrary().isFile && prootLoaderBinary().isFile
     }
 
-    fun isRootfsReady(): Boolean {
-        return bootstrappedMarker.isFile && File(rootfsDir, "bin/sh").exists()
+    fun isRootfsInitialized(): Boolean {
+        return bootstrappedMarker.isFile && File(rootfsDir, "etc/alpine-release").isFile
     }
+
+    fun isRootfsReady(): Boolean = isRootfsInitialized()
 
     fun getPluginInfoJson(): String {
         val rootfsReady = isRootfsReady()
@@ -93,7 +95,7 @@ class ProotRunner(private val context: Context) {
                 val requestedPackages = SandboxPolicy.parsePackagesJson(packagesJson)
                 val installPackages = (listOf("ca-certificates") + requestedPackages).distinct()
 
-                if (!File(rootfsDir, "bin/sh").exists()) {
+                if (!File(rootfsDir, "etc/alpine-release").isFile) {
                     onLog("stdout", "[1/3] Extracting Alpine 3.21 aarch64 minirootfs...\n")
                     extractRootfsAsset()
                 } else {
@@ -160,7 +162,8 @@ class ProotRunner(private val context: Context) {
                 )
 
                 if (finalCode == 0) {
-                    bootstrappedMarker.writeText("ok\n", StandardCharsets.UTF_8)
+                    val markerContent = "mirror=$hitMirrorName\ntimestamp=${System.currentTimeMillis()}\n"
+                    bootstrappedMarker.writeText(markerContent, StandardCharsets.UTF_8)
                     onLog("stdout", "[done] Alpine Mini-Linux runtime is ready (mirror: $hitMirrorName).\n")
                     onComplete(0, null)
                 } else {
