@@ -505,6 +505,6 @@ class ProotRunner(private val context: Context) {
     private fun prootLoaderBinary(): File = File(nativeLibDir, "libproot-loader.so")
 
     companion object {
-        const val ROOTFS_ASSET_NAME = "alpine-minirootfs-aarch64.tar.gz"
+        const val ROOTFS_ASSET_NAME = "alpine-minirootfs-aarch64.tgz.bin"
     }
 }
