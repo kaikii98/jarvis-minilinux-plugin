@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Jarvis MiniLinux</string>
+    <string name="btn_bootstrap">初始化 Mini-Linux（含清华 TUNA 镜像 + Python/Node/Git）</string>
+    <string name="btn_selftest">运行自测命令（python3 -V &amp;&amp; node -v &amp;&amp; git --version）</string>
+</resources>

@@ -1,0 +1,20 @@
+# Gradle & Android build outputs
+.gradle/
+build/
+app/build/
+local.properties
+captures/
+
+# Keystores & secrets
+*.keystore
+*.jks
+
+# Large downloaded binaries & prebuilt native libs (fetched by CI or local setup script)
+app/src/main/assets/alpine-minirootfs-aarch64.tar.gz
+app/src/main/jniLibs/arm64-v8a/*.so
+
+# IDE & OS
+.idea/
+*.iml
+.DS_Store
+out/

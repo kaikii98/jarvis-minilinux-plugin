@@ -1,0 +1,5 @@
+# Place arm64-v8a native ELF binaries here:
+# - libproot.so
+# - libtalloc.so
+# - libproot-loader.so
+# Automatically downloaded and patched by .github/workflows/build-plugin-apk.yml

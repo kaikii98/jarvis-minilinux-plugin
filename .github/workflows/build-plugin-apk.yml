@@ -1,0 +1,185 @@
+name: Build arm64-v8a Plugin APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install native binary inspection and patching tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y patchelf binutils file curl xz-utils python3
+
+      - name: Download and verify Alpine 3.21 aarch64 minirootfs
+        run: |
+          set -euo pipefail
+          mkdir -p app/src/main/assets
+          BASE_URL="https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/aarch64"
+          curl -fsSL "$BASE_URL/latest-releases.yaml" -o /tmp/alpine-latest.yaml
+
+          python3 - <<'PY'
+          import re, urllib.request, hashlib, pathlib
+
+          yaml_text = pathlib.Path("/tmp/alpine-latest.yaml").read_text(encoding="utf-8")
+          matches = re.findall(
+              r"file:\s*(alpine-minirootfs-3\.21\.\d+-aarch64\.tar\.gz).*?sha256:\s*([0-9a-fA-F]{64})",
+              yaml_text,
+              flags=re.DOTALL,
+          )
+          if not matches:
+              raise RuntimeError("Could not locate alpine-minirootfs-3.21.*-aarch64.tar.gz in latest-releases.yaml")
+
+          filename, expected_sha = matches[-1]
+          url = f"https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/aarch64/{filename}"
+          dest = pathlib.Path("app/src/main/assets/alpine-minirootfs-aarch64.tar.gz")
+          print(f"Downloading {url} -> {dest}")
+          urllib.request.urlretrieve(url, dest)
+
+          actual_sha = hashlib.sha256(dest.read_bytes()).hexdigest()
+          if actual_sha.lower() != expected_sha.lower():
+              raise RuntimeError(f"SHA256 mismatch: expected {expected_sha}, got {actual_sha}")
+          print(f"Verified Alpine minirootfs SHA256: {actual_sha}")
+          PY
+
+      - name: Download, verify, and patch Termux arm64-v8a PRoot & libtalloc
+        run: |
+          set -euo pipefail
+          mkdir -p app/src/main/jniLibs/arm64-v8a /tmp/termux-debs /tmp/termux-extract
+
+          python3 - <<'PY'
+          import hashlib, pathlib, re, subprocess, urllib.request
+
+          MIRRORS = [
+              "https://packages-cf.termux.dev/apt/termux-main",
+              "https://packages.termux.dev/apt/termux-main",
+          ]
+
+          index_text = None
+          active_mirror = None
+          for mirror in MIRRORS:
+              idx_url = f"{mirror}/dists/stable/main/binary-aarch64/Packages"
+              try:
+                  print(f"Fetching Termux Packages index from {idx_url}")
+                  with urllib.request.urlopen(idx_url, timeout=30) as resp:
+                      index_text = resp.read().decode("utf-8", errors="replace")
+                  active_mirror = mirror
+                  break
+              except Exception as exc:
+                  print(f"Mirror failed ({mirror}): {exc}")
+
+          if not index_text or not active_mirror:
+              raise RuntimeError("Failed to fetch Termux aarch64 Packages index")
+
+          def find_pkg(name: str):
+              for block in index_text.split("\n\n"):
+                  if re.search(rf"^Package:\s*{re.escape(name)}\s*$", block, re.MULTILINE):
+                      fn = re.search(r"^Filename:\s*(.+)$", block, re.MULTILINE)
+                      sha = re.search(r"^SHA256:\s*([0-9a-fA-F]{64})$", block, re.MULTILINE)
+                      if fn and sha:
+                          return fn.group(1).strip(), sha.group(1).strip()
+              raise RuntimeError(f"Package {name} not found in Termux index")
+
+          for pkg_name in ("proot", "libtalloc"):
+              rel_path, expected_sha = find_pkg(pkg_name)
+              deb_url = f"{active_mirror}/{rel_path}"
+              deb_file = pathlib.Path(f"/tmp/termux-debs/{pkg_name}.deb")
+              print(f"Downloading {deb_url}")
+              urllib.request.urlretrieve(deb_url, deb_file)
+              actual_sha = hashlib.sha256(deb_file.read_bytes()).hexdigest()
+              if actual_sha.lower() != expected_sha.lower():
+                  raise RuntimeError(f"{pkg_name} SHA256 mismatch: {actual_sha} != {expected_sha}")
+              out_dir = pathlib.Path(f"/tmp/termux-extract/{pkg_name}")
+              out_dir.mkdir(parents=True, exist_ok=True)
+              subprocess.run(["dpkg-deb", "-x", str(deb_file), str(out_dir)], check=True)
+          PY
+
+          PROOT_BIN=$(find /tmp/termux-extract/proot -type f -name "proot" | head -n1)
+          LOADER_BIN=$(find /tmp/termux-extract/proot -type f -name "loader" | head -n1)
+          TALLOC_SO=$(find /tmp/termux-extract/libtalloc -type f -name "libtalloc.so*" | head -n1)
+
+          test -n "$PROOT_BIN" && test -f "$PROOT_BIN"
+          test -n "$LOADER_BIN" && test -f "$LOADER_BIN"
+          test -n "$TALLOC_SO" && test -f "$TALLOC_SO"
+
+          cp "$PROOT_BIN" app/src/main/jniLibs/arm64-v8a/libproot.so
+          cp "$TALLOC_SO" app/src/main/jniLibs/arm64-v8a/libtalloc.so
+          cp "$LOADER_BIN" app/src/main/jniLibs/arm64-v8a/libproot-loader.so
+
+          chmod 0755 app/src/main/jniLibs/arm64-v8a/*.so
+
+          patchelf --set-soname libtalloc.so app/src/main/jniLibs/arm64-v8a/libtalloc.so
+          patchelf --replace-needed libtalloc.so.2 libtalloc.so app/src/main/jniLibs/arm64-v8a/libproot.so
+          patchelf --set-rpath '$ORIGIN' app/src/main/jniLibs/arm64-v8a/libproot.so
+
+          echo "=== Verifying ELF aarch64 binaries ==="
+          for f in libproot.so libtalloc.so libproot-loader.so; do
+            INFO=$(file "app/src/main/jniLibs/arm64-v8a/$f")
+            echo "$INFO"
+            echo "$INFO" | grep -q "ELF 64-bit LSB"
+            echo "$INFO" | grep -q "ARM aarch64"
+          done
+          readelf -d app/src/main/jniLibs/arm64-v8a/libproot.so | grep -E "NEEDED|RUNPATH|RPATH"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Configure release signing keystore
+        run: |
+          set -euo pipefail
+          if [ -n "${{ secrets.KEYSTORE_BASE64 }}" ]; then
+            echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > /tmp/release.keystore
+            echo "KEYSTORE_PATH=/tmp/release.keystore" >> "$GITHUB_ENV"
+            echo "KEYSTORE_PASSWORD=${{ secrets.KEYSTORE_PASSWORD }}" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=${{ secrets.KEY_ALIAS }}" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=${{ secrets.KEY_PASSWORD }}" >> "$GITHUB_ENV"
+          else
+            keytool -genkeypair -v \
+              -keystore /tmp/ci-release.keystore \
+              -alias jarvis-minilinux \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass android -keypass android \
+              -dname "CN=Jarvis MiniLinux CI, OU=OpenSource, O=Trumpcard, L=Unknown, ST=Unknown, C=CN"
+            echo "KEYSTORE_PATH=/tmp/ci-release.keystore" >> "$GITHUB_ENV"
+            echo "KEYSTORE_PASSWORD=android" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=jarvis-minilinux" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=android" >> "$GITHUB_ENV"
+          fi
+
+      - name: Run JVM unit tests and build release APK
+        run: |
+          chmod +x gradlew
+          ./gradlew testDebugUnitTest assembleRelease --no-daemon
+
+      - name: Package APK artifact and SHA256SUMS.txt
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          APK_PATH=$(find app/build/outputs/apk/release -name "*.apk" | head -n1)
+          test -n "$APK_PATH" && test -f "$APK_PATH"
+          cp "$APK_PATH" out/jarvis-minilinux-plugin-arm64-v8a.apk
+          (cd out && sha256sum jarvis-minilinux-plugin-arm64-v8a.apk > SHA256SUMS.txt)
+          ls -lh out/
+          cat out/SHA256SUMS.txt
+
+      - name: Upload APK and SHA256SUMS
+        uses: actions/upload-artifact@v4
+        with:
+          name: jarvis-minilinux-plugin-arm64-v8a
+          path: |
+            out/jarvis-minilinux-plugin-arm64-v8a.apk
+            out/SHA256SUMS.txt

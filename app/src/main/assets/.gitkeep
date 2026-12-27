@@ -1,0 +1,2 @@
+# Place Alpine aarch64 minirootfs here (alpine-minirootfs-aarch64.tar.gz)
+# Automatically downloaded by .github/workflows/build-plugin-apk.yml
