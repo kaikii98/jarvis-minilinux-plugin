@@ -50,7 +50,7 @@ jobs:
           print(f"Verified Alpine minirootfs SHA256: {actual_sha}")
           PY
 
-      - name: Download, verify, and patch Termux arm64-v8a PRoot & libtalloc
+      - name: Download, verify, and patch Termux arm64-v8a PRoot, libtalloc & libandroid-shmem
         run: |
           set -euo pipefail
           mkdir -p app/src/main/jniLibs/arm64-v8a /tmp/termux-debs /tmp/termux-extract
@@ -88,7 +88,7 @@ jobs:
                           return fn.group(1).strip(), sha.group(1).strip()
               raise RuntimeError(f"Package {name} not found in Termux index")
 
-          for pkg_name in ("proot", "libtalloc"):
+          for pkg_name in ("proot", "libtalloc", "libandroid-shmem"):
               rel_path, expected_sha = find_pkg(pkg_name)
               deb_url = f"{active_mirror}/{rel_path}"
               deb_file = pathlib.Path(f"/tmp/termux-debs/{pkg_name}.deb")
@@ -105,29 +105,57 @@ jobs:
           PROOT_BIN=$(find /tmp/termux-extract/proot -type f -name "proot" | head -n1)
           LOADER_BIN=$(find /tmp/termux-extract/proot -type f -name "loader" | head -n1)
           TALLOC_SO=$(find /tmp/termux-extract/libtalloc -type f -name "libtalloc.so*" | head -n1)
+          SHMEM_SO=$(find /tmp/termux-extract/libandroid-shmem -type f -name "libandroid-shmem.so*" | head -n1)
 
           test -n "$PROOT_BIN" && test -f "$PROOT_BIN"
           test -n "$LOADER_BIN" && test -f "$LOADER_BIN"
           test -n "$TALLOC_SO" && test -f "$TALLOC_SO"
+          test -n "$SHMEM_SO" && test -f "$SHMEM_SO"
 
           cp "$PROOT_BIN" app/src/main/jniLibs/arm64-v8a/libproot.so
           cp "$TALLOC_SO" app/src/main/jniLibs/arm64-v8a/libtalloc.so
+          cp "$SHMEM_SO" app/src/main/jniLibs/arm64-v8a/libandroid-shmem.so
           cp "$LOADER_BIN" app/src/main/jniLibs/arm64-v8a/libproot-loader.so
 
           chmod 0755 app/src/main/jniLibs/arm64-v8a/*.so
 
           patchelf --set-soname libtalloc.so app/src/main/jniLibs/arm64-v8a/libtalloc.so
+          patchelf --set-soname libandroid-shmem.so app/src/main/jniLibs/arm64-v8a/libandroid-shmem.so
+          patchelf --set-rpath '$ORIGIN' app/src/main/jniLibs/arm64-v8a/libandroid-shmem.so
           patchelf --replace-needed libtalloc.so.2 libtalloc.so app/src/main/jniLibs/arm64-v8a/libproot.so
           patchelf --set-rpath '$ORIGIN' app/src/main/jniLibs/arm64-v8a/libproot.so
 
           echo "=== Verifying ELF aarch64 binaries ==="
-          for f in libproot.so libtalloc.so libproot-loader.so; do
+          for f in libproot.so libtalloc.so libandroid-shmem.so libproot-loader.so; do
             INFO=$(file "app/src/main/jniLibs/arm64-v8a/$f")
             echo "$INFO"
             echo "$INFO" | grep -q "ELF 64-bit LSB"
             echo "$INFO" | grep -q "ARM aarch64"
           done
           readelf -d app/src/main/jniLibs/arm64-v8a/libproot.so | grep -E "NEEDED|RUNPATH|RPATH"
+
+          echo "=== Verifying all DT_NEEDED dependencies ==="
+          JNI_DIR="app/src/main/jniLibs/arm64-v8a"
+          SYSTEM_LIBS="libc.so libdl.so libm.so liblog.so libz.so"
+          MISSING=0
+          for so in "$JNI_DIR"/*.so; do
+            echo "--- $(basename "$so") ---"
+            NEEDED_LIBS=$(readelf -d "$so" | awk '/\(NEEDED\)/ { gsub(/^\[|\]$/, "", $NF); print $NF }')
+            for dep in $NEEDED_LIBS; do
+              echo "  NEEDED: $dep"
+              case " $SYSTEM_LIBS " in
+                *" $dep "*) continue ;;
+              esac
+              if [ ! -f "$JNI_DIR/$dep" ]; then
+                echo "ERROR: Missing dependency $dep required by $(basename "$so")"
+                MISSING=1
+              fi
+            done
+          done
+          if [ "$MISSING" -ne 0 ]; then
+            echo "ERROR: One or more DT_NEEDED dependencies are missing from $JNI_DIR"
+            exit 1
+          fi
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -185,7 +213,7 @@ jobs:
             exit 1
           fi
 
-          for lib in lib/arm64-v8a/libproot.so lib/arm64-v8a/libtalloc.so lib/arm64-v8a/libproot-loader.so; do
+          for lib in lib/arm64-v8a/libproot.so lib/arm64-v8a/libtalloc.so lib/arm64-v8a/libandroid-shmem.so lib/arm64-v8a/libproot-loader.so; do
             if ! echo "$APK_LIST" | grep -qE "[[:space:]]${lib}$"; then
               echo "ERROR: Missing $lib in APK"
               exit 1
