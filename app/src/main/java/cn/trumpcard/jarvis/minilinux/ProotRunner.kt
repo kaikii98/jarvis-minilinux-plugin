@@ -88,10 +88,10 @@ class ProotRunner(private val context: Context) {
         onComplete: (exitCode: Int, errorMessage: String?) -> Unit
     ) {
         synchronized(bootstrapLock) {
-            val requestId = "bootstrap"
             try {
                 ensureNativeBinariesPresent()
-                val packages = SandboxPolicy.parsePackagesJson(packagesJson)
+                val requestedPackages = SandboxPolicy.parsePackagesJson(packagesJson)
+                val installPackages = (listOf("ca-certificates") + requestedPackages).distinct()
 
                 if (!File(rootfsDir, "bin/sh").exists()) {
                     onLog("stdout", "[1/3] Extracting Alpine 3.21 aarch64 minirootfs...\n")
@@ -100,17 +100,53 @@ class ProotRunner(private val context: Context) {
                     onLog("stdout", "[1/3] Base rootfs already extracted, reusing.\n")
                 }
 
-                onLog("stdout", "[2/3] Configuring DNS and Tsinghua TUNA Alpine mirrors...\n")
-                configureRepositoriesAndDns()
+                onLog("stdout", "[2/3] Configuring DNS (223.5.5.5 / 8.8.8.8 / 1.1.1.1) and probing Alpine HTTP mirrors...\n")
+                configureDns()
 
-                onLog("stdout", "[3/3] Installing packages: ${packages.joinToString(" ")}...\n")
-                val pkgArgs = packages.joinToString(" ")
-                val installCmd = "apk update && apk add --no-cache $pkgArgs"
-
+                var hitMirrorName: String? = null
                 var lastError: String? = null
+                var updateCode = -1
+
+                for ((index, mirrorEntry) in SandboxPolicy.HTTP_MIRROR_CANDIDATES.withIndex()) {
+                    val (mirrorName, repos) = mirrorEntry
+                    onLog("stdout", "[2/3] Trying mirror ${index + 1}/${SandboxPolicy.HTTP_MIRROR_CANDIDATES.size}: $mirrorName...\n")
+                    writeRepositories(repos)
+
+                    execCommandInternal(
+                        requestId = "bootstrap-update-$index",
+                        command = "apk update",
+                        workspaceDir = null,
+                        timeoutMs = SandboxPolicy.DEFAULT_TIMEOUT_MS,
+                        envJson = null,
+                        requireBootstrapped = false,
+                        onLog = onLog,
+                        onComplete = { code, err ->
+                            updateCode = code
+                            lastError = err
+                        }
+                    )
+
+                    if (updateCode == 0) {
+                        hitMirrorName = mirrorName
+                        onLog("stdout", "[2/3] Mirror hit: $mirrorName\n")
+                        break
+                    } else {
+                        onLog("stderr", "[2/3] Mirror failed ($mirrorName, exit=$updateCode): ${lastError ?: "apk update failed"}\n")
+                    }
+                }
+
+                if (hitMirrorName == null) {
+                    onComplete(updateCode, lastError ?: "All Alpine HTTP mirrors failed during apk update")
+                    return
+                }
+
+                onLog("stdout", "[3/3] Installing packages (${installPackages.joinToString(" ")}) from $hitMirrorName...\n")
+                val pkgArgs = installPackages.joinToString(" ")
+                val installCmd = "apk add --no-cache $pkgArgs"
+
                 var finalCode = -1
                 execCommandInternal(
-                    requestId = requestId,
+                    requestId = "bootstrap-install",
                     command = installCmd,
                     workspaceDir = null,
                     timeoutMs = SandboxPolicy.MAX_TIMEOUT_MS,
@@ -125,7 +161,7 @@ class ProotRunner(private val context: Context) {
 
                 if (finalCode == 0) {
                     bootstrappedMarker.writeText("ok\n", StandardCharsets.UTF_8)
-                    onLog("stdout", "[done] Alpine Mini-Linux runtime is ready.\n")
+                    onLog("stdout", "[done] Alpine Mini-Linux runtime is ready (mirror: $hitMirrorName).\n")
                     onComplete(0, null)
                 } else {
                     onComplete(finalCode, lastError ?: "apk install failed with exit code $finalCode")
@@ -418,16 +454,18 @@ class ProotRunner(private val context: Context) {
         }
     }
 
-    private fun configureRepositoriesAndDns() {
+    private fun configureDns() {
         val etcDir = File(rootfsDir, "etc").apply { mkdirs() }
-        val apkDir = File(etcDir, "apk").apply { mkdirs() }
-
-        File(apkDir, "repositories").writeText(
-            SandboxPolicy.TUNA_REPOSITORIES.joinToString("\n") + "\n",
+        File(etcDir, "resolv.conf").writeText(
+            "nameserver 223.5.5.5\nnameserver 8.8.8.8\nnameserver 1.1.1.1\n",
             StandardCharsets.UTF_8
         )
-        File(etcDir, "resolv.conf").writeText(
-            "nameserver 223.5.5.5\nnameserver 119.29.29.29\nnameserver 8.8.8.8\n",
+    }
+
+    private fun writeRepositories(repositories: List<String>) {
+        val apkDir = File(rootfsDir, "etc/apk").apply { mkdirs() }
+        File(apkDir, "repositories").writeText(
+            repositories.joinToString("\n") + "\n",
             StandardCharsets.UTF_8
         )
     }

@@ -29,6 +29,17 @@ object SandboxPolicy {
         "https://mirrors.tuna.tsinghua.edu.cn/alpine/v3.21/community"
     )
 
+    val HTTP_MIRROR_CANDIDATES: List<Pair<String, List<String>>> = listOf(
+        "mirrors.aliyun.com (HTTP)" to listOf(
+            "http://mirrors.aliyun.com/alpine/v3.21/main",
+            "http://mirrors.aliyun.com/alpine/v3.21/community"
+        ),
+        "dl-cdn.alpinelinux.org (HTTP)" to listOf(
+            "http://dl-cdn.alpinelinux.org/alpine/v3.21/main",
+            "http://dl-cdn.alpinelinux.org/alpine/v3.21/community"
+        )
+    )
+
     private val REQUEST_ID_REGEX = Regex("^[a-zA-Z0-9._-]+$")
     private val ENV_KEY_REGEX = Regex("^[A-Za-z_][A-Za-z0-9_]*$")
     private val PACKAGE_NAME_REGEX = Regex("^[a-zA-Z0-9._+-]+$")
